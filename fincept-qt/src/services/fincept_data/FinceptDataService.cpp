@@ -268,9 +268,9 @@ void FinceptDataService::dispatch(Request r) {
         const QString dataset_id = r.dataset_id;
         const QString key = r.key;
         const QString params_json = query_json_from_key(key);
-        PythonRunner::instance().run(
+        fincept::python::PythonRunner::instance().run(
             QStringLiteral("free_data_adapter.py"), {dataset_id, params_json},
-            [this, dataset_id, key](PythonResult pr) {
+            [this, dataset_id, key](fincept::python::PythonResult pr) {
                 const qint64 done_ms = QDateTime::currentMSecsSinceEpoch();
                 DataResult res;
                 res.received_ms = done_ms;
@@ -280,7 +280,8 @@ void FinceptDataService::dispatch(Request r) {
                 res.meta.as_of = QDateTime::currentDateTimeUtc();
                 res.meta.max_age_seconds = 300;
 
-                const QJsonObject obj = pr.json.isObject() ? pr.json.object() : QJsonObject{};
+                const QJsonDocument doc = QJsonDocument::fromJson(pr.output.toUtf8());
+                const QJsonObject obj = doc.isObject() ? doc.object() : QJsonObject{};
                 if (!pr.success || obj.isEmpty() || obj.contains(QLatin1String("error"))) {
                     res.error.kind = ErrorKind::Upstream;
                     res.error.message = obj.value(QLatin1String("error")).toString(

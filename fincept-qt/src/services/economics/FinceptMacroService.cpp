@@ -143,16 +143,17 @@ void FinceptMacroService::fetch(const QString& request_id, const QString& endpoi
         }
         const QString params_json = QString::fromUtf8(QJsonDocument(p_obj).toJson(QJsonDocument::Compact));
         QPointer<FinceptMacroService> self = this;
-        PythonRunner::instance().run(
+        fincept::python::PythonRunner::instance().run(
             QStringLiteral("free_data_adapter.py"), {QStringLiteral("calendar.economic"), params_json},
-            [self, request_id, endpoint](PythonResult pr) {
+            [self, request_id, endpoint](fincept::python::PythonResult pr) {
                 if (!self)
                     return;
                 FinceptMacroResult res;
                 res.request_id = request_id;
                 res.endpoint = endpoint;
                 res.fetched_at = QDateTime::currentDateTimeUtc();
-                const QJsonObject obj = pr.json.isObject() ? pr.json.object() : QJsonObject{};
+                const QJsonDocument doc = QJsonDocument::fromJson(pr.output.toUtf8());
+                const QJsonObject obj = doc.isObject() ? doc.object() : QJsonObject{};
                 if (!pr.success || obj.isEmpty() || obj.contains(QLatin1String("error"))) {
                     res.status = FinceptMacroResult::Status::Error;
                     res.error = obj.value(QLatin1String("error")).toString(pr.error);
