@@ -5,13 +5,16 @@
 #include "auth/AuthManager.h"
 #include "core/logging/Logger.h"
 #include "network/http/HttpClient.h"
+#include "python/PythonRunner.h"
 #include "services/billing/PlanAccess.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QJsonDocument>
 #include <QLocale>
 #include <QTime>
 #include <QTimer>
+#include <QUrlQuery>
 
 #include <algorithm>
 
@@ -123,7 +126,20 @@ void FinceptDataService::set_availability(Availability a) {
     emit availability_changed();
 }
 
+static bool is_local_free_dataset(const QString& dataset_id) {
+    return dataset_id == QLatin1String("crypto.global") ||
+           dataset_id == QLatin1String("crypto.trending") ||
+           dataset_id == QLatin1String("rates.treasury") ||
+           dataset_id == QLatin1String("rates.euro_curve") ||
+           dataset_id == QLatin1String("volatility.vix_futures") ||
+           dataset_id == QLatin1String("calendar.economic") ||
+           dataset_id == QLatin1String("calendar.earnings") ||
+           dataset_id == QLatin1String("calendar.splits");
+}
+
 FinceptDataService::DatasetState FinceptDataService::dataset_state(const QString& dataset_id) const {
+    if (is_local_free_dataset(dataset_id))
+        return DatasetState::Available;
     if (availability_ == Availability::Unavailable)
         return DatasetState::NotOnServer;
     if (availability_ != Availability::Available)
@@ -220,8 +236,63 @@ void FinceptDataService::fetch(const QString& dataset_id, const QString& path, c
     dispatch(std::move(r));
 }
 
+QString query_json_from_key(const QString& key) {
+    const int qidx = key.indexOf(QLatin1Char('?'));
+    if (qidx < 0)
+        return QStringLiteral("{}");
+    const QUrlQuery uq(key.mid(qidx + 1));
+    QJsonObject obj;
+    for (const auto& pair : uq.queryItems(QUrl::FullyDecoded))
+        obj.insert(pair.first, pair.second);
+    return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+}
+
 void FinceptDataService::dispatch(Request r) {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
+
+    if (is_local_free_dataset(r.dataset_id)) {
+        if (const auto it = cache_.constFind(r.key); it != cache_.constEnd()) {
+            if (now < (r.refresh ? it->fresh_until_ms : it->keep_until_ms)) {
+                DataResult copy = it->result;
+                copy.from_client_cache = true;
+                deliver_later(r.waiter, copy);
+                return;
+            }
+        }
+        auto& waiters = inflight_[r.key];
+        const bool already_running = !waiters.isEmpty();
+        waiters.append(std::move(r.waiter));
+        if (already_running)
+            return;
+
+        const QString dataset_id = r.dataset_id;
+        const QString key = r.key;
+        const QString params_json = query_json_from_key(key);
+        PythonRunner::instance().run(
+            QStringLiteral("free_data_adapter.py"), {dataset_id, params_json},
+            [this, dataset_id, key](PythonResult pr) {
+                const qint64 done_ms = QDateTime::currentMSecsSinceEpoch();
+                DataResult res;
+                res.received_ms = done_ms;
+                res.meta.dataset = dataset_id;
+                res.meta.source = QStringLiteral("local_free");
+                res.meta.source_name = QStringLiteral("Local Free Adapter");
+                res.meta.as_of = QDateTime::currentDateTimeUtc();
+                res.meta.max_age_seconds = 300;
+
+                const QJsonObject obj = pr.json.isObject() ? pr.json.object() : QJsonObject{};
+                if (!pr.success || obj.isEmpty() || obj.contains(QLatin1String("error"))) {
+                    res.error.kind = ErrorKind::Upstream;
+                    res.error.message = obj.value(QLatin1String("error")).toString(
+                        pr.error.isEmpty() ? QStringLiteral("Local free data fetch failed") : pr.error);
+                } else {
+                    res.data = obj;
+                }
+                record(dataset_id, key, res, done_ms);
+                deliver(inflight_.take(key), res);
+            });
+        return;
+    }
 
     if (!signed_in()) {
         deliver_later(r.waiter, local_error(ErrorKind::NotSignedIn));

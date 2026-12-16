@@ -14,6 +14,7 @@
 #include "datahub/DataHub.h"
 #include "datahub/DataHubMetaTypes.h"
 #include "network/http/HttpClient.h"
+#include "services/llm/LlmService.h"
 #include "services/news/NewsFeedParse.h"
 #include "services/news/NewsSymbolDirectory.h"
 #include "storage/cache/CacheManager.h"
@@ -28,6 +29,7 @@
 #include <QMutexLocker>
 #include <QPointer>
 #include <QRegularExpression>
+#include <QtConcurrent/QtConcurrent>
 #include <QSet>
 #include <QSettings>
 #include <QTimer>
@@ -855,47 +857,75 @@ std::optional<NewsAnalysis> NewsService::cached_analysis(const QString& url) {
 
 void NewsService::analyze_article(const QString& url, AnalysisCallback cb, const QString& headline,
                                   const QString& text) {
-    const QJsonObject body = analyze_request_body(url, headline, text);
+    QPointer<NewsService> self(this);
+    (void)QtConcurrent::run([self, url, cb, headline, text]() {
+        const QString prompt = QStringLiteral(
+            "Analyze the following financial news article and respond ONLY with valid JSON matching this exact schema "
+            "(no markdown fences, no extra text):\n"
+            "{\n"
+            "  \"analysis\": {\n"
+            "    \"summary\": \"2-3 sentence summary\",\n"
+            "    \"sentiment\": {\"score\": 0.0, \"intensity\": 0.0, \"confidence\": 0.0},\n"
+            "    \"market_impact\": {\"urgency\": \"low|medium|high\", \"prediction\": \"short market impact\"},\n"
+            "    \"keywords\": [\"kw1\"],\n"
+            "    \"topics\": [\"topic1\"],\n"
+            "    \"key_points\": [\"point1\"],\n"
+            "    \"risk_signals\": {\n"
+            "      \"regulatory\": {\"level\": \"low|medium|high\", \"details\": \"\"},\n"
+            "      \"geopolitical\": {\"level\": \"low|medium|high\", \"details\": \"\"},\n"
+            "      \"operational\": {\"level\": \"low|medium|high\", \"details\": \"\"},\n"
+            "      \"market\": {\"level\": \"low|medium|high\", \"details\": \"\"}\n"
+            "    },\n"
+            "    \"entities\": {\"organizations\": [], \"locations\": [], \"people\": []}\n"
+            "  }\n"
+            "}\n"
+            "Sentiment score is -1.0 to 1.0; intensity and confidence are 0.0 to 1.0.\n"
+            "URL: %1\nHeadline: %2\nContent: %3")
+                                   .arg(url, headline, text.left(6000));
 
-    // context = `this` ensures the callback drops if NewsService ever stops
-    // being a singleton — today it always outlives the request.
-    // The server may spend up to 15 s fetching the article and up to 60 s in the
-    // model call before it sends a byte, so the client-wide 20 s transfer timeout
-    // would abort a request the server is still completing.
-    HttpClient::instance().post_with_timeout(
-        "/news/analyze", body, kAnalyzeTimeoutMs,
-        [url, cb](Result<QJsonDocument> result) {
-            if (result.is_err()) {
-                LOG_ERROR("NewsService", "Analysis failed: " + QString::fromStdString(result.error()));
-                NewsAnalysis failed;
-                failed.error = QString::fromStdString(result.error());
-                cb(false, failed);
-                return;
+        ai_chat::ChatRoute route;
+        route.feature = QStringLiteral("news_analysis");
+        const auto resp = ai_chat::LlmService::instance().chat(prompt, {}, false, route);
+
+        NewsAnalysis result_analysis;
+        bool ok = false;
+        if (!resp.success || resp.content.trimmed().isEmpty()) {
+            result_analysis.error = resp.error.isEmpty() ? QStringLiteral("LLM analysis failed") : resp.error;
+        } else {
+            QString raw = resp.content.trimmed();
+            const int first_brace = raw.indexOf(QLatin1Char('{'));
+            const int last_brace = raw.lastIndexOf(QLatin1Char('}'));
+            if (first_brace >= 0 && last_brace > first_brace)
+                raw = raw.mid(first_brace, last_brace - first_brace + 1);
+            const QJsonDocument doc = QJsonDocument::fromJson(raw.toUtf8());
+            if (doc.isObject()) {
+                QJsonObject data = doc.object();
+                if (!data.contains(QLatin1String("analysis"))) {
+                    QJsonObject wrapped;
+                    wrapped[QStringLiteral("analysis")] = data;
+                    data = wrapped;
+                }
+                data[QStringLiteral("credits_used")] = 0.0;
+                result_analysis = parse_analysis_data(data);
+                const QString json = QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Compact));
+                auto wr = fincept::NewsArticleRepository::instance().save_analysis(url, json);
+                if (wr.is_err())
+                    LOG_WARN("NewsService", "Failed to persist analysis: " + QString::fromStdString(wr.error()));
+                ok = true;
+            } else {
+                result_analysis.error = QStringLiteral("Invalid JSON returned by LLM");
             }
+        }
 
-            auto obj = result.value().object();
-            if (!obj["success"].toBool(false)) {
-                LOG_ERROR("NewsService", "API returned failure: " + obj["message"].toString());
-                NewsAnalysis failed;
-                failed.error = obj["message"].toString();
-                cb(false, failed);
-                return;
-            }
-
-            auto data = obj["data"].toObject();
-            NewsAnalysis analysis = parse_analysis_data(data);
-
-            // Persist the raw `data` object keyed by URL so reopening the article
-            // re-shows this result without re-spending credits. Overwrites any
-            // prior cache (re-running ANALYZE refreshes it).
-            const QString json = QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Compact));
-            auto wr = fincept::NewsArticleRepository::instance().save_analysis(url, json);
-            if (wr.is_err())
-                LOG_WARN("NewsService", "Failed to persist analysis: " + QString::fromStdString(wr.error()));
-
-            cb(true, analysis);
-        },
-        this);
+        if (self) {
+            QMetaObject::invokeMethod(
+                self,
+                [cb, ok, result_analysis]() {
+                    cb(ok, result_analysis);
+                },
+                Qt::QueuedConnection);
+        }
+    });
 }
 
 // ── AI Headline Summarization ────────────────────────────────────────────────

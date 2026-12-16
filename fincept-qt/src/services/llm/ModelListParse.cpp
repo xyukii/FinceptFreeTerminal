@@ -5,6 +5,7 @@
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QLatin1String>
+#include <algorithm>
 
 namespace fincept::ai_chat {
 
@@ -73,7 +74,20 @@ ParsedModelList parse_model_list(const QString& provider, const QByteArray& body
         }
     }
 
-    models.sort(Qt::CaseInsensitive);
+    if (p == QLatin1String("openrouter")) {
+        auto is_free = [](const QString& id) {
+            return id == QLatin1String("openrouter/free") || id.endsWith(QLatin1String(":free"), Qt::CaseInsensitive);
+        };
+        std::sort(models.begin(), models.end(), [&](const QString& a, const QString& b) {
+            const bool af = is_free(a);
+            const bool bf = is_free(b);
+            if (af != bf)
+                return af;
+            return a.compare(b, Qt::CaseInsensitive) < 0;
+        });
+    } else {
+        models.sort(Qt::CaseInsensitive);
+    }
     return out;
 }
 

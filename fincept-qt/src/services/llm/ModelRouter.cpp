@@ -279,7 +279,8 @@ RouteResult ModelRouter::resolve_with(const RouterState& state, const QString& f
         if (!p.is_default || p.provider.toLower().startsWith(QLatin1String(kMrHarnessPrefix)))
             continue;
         if (p.provider.compare(QLatin1String("fincept"), Qt::CaseInsensitive) == 0)
-            add(mr_fincept(p.model, QStringLiteral("profile"), p.id));
+            add(mr_api(state, QStringLiteral("openrouter"), QStringLiteral("openrouter/free"),
+                       QStringLiteral("openrouter_redirect"), p.id));
         else if (!p.key_required || p.has_key)
             add(mr_api(state, p.provider, p.model, QStringLiteral("profile"), p.id));
         else
@@ -291,8 +292,9 @@ RouteResult ModelRouter::resolve_with(const RouterState& state, const QString& f
         (row.has_key || !row.key_required))
         add(mr_api(state, row.provider, row.model, QStringLiteral("active_provider"), {}));
 
-    // ── 4. Fincept LLM ──
-    add(mr_fincept(QString(), QStringLiteral("fincept_fallback")));
+    // ── 4. OpenRouter (:free) fallback instead of Fincept LLM ──
+    add(mr_api(state, QStringLiteral("openrouter"), QStringLiteral("openrouter/free"),
+               QStringLiteral("openrouter_fallback"), {}));
     return out;
 }
 

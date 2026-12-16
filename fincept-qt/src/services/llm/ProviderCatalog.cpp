@@ -123,7 +123,13 @@ QStringList ProviderCatalog::fallback_models(const QString& provider) {
     if (p == "deepseek")
         return {"deepseek-chat", "deepseek-reasoner"};
     if (p == "openrouter")
-        return {"openai/gpt-4o", "anthropic/claude-sonnet-4-5", "google/gemini-2.5-flash"};
+        return {"openrouter/free",
+                "deepseek/deepseek-chat-v3-0324:free",
+                "google/gemini-2.0-flash-exp:free",
+                "meta-llama/llama-3.3-70b-instruct:free",
+                "openai/gpt-4o",
+                "anthropic/claude-sonnet-4-5",
+                "google/gemini-2.5-flash"};
     if (p == "minimax")
         return {"MiniMax-M2.7", "MiniMax-M2.7-highspeed", "MiniMax-M2.5", "MiniMax-M2.5-highspeed"};
     if (p == "kimi")

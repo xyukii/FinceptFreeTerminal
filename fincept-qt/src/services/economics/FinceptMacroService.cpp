@@ -3,6 +3,7 @@
 #include "core/config/AppConfig.h"
 #include "core/logging/Logger.h"
 #include "network/http/HttpClient.h"
+#include "python/PythonRunner.h"
 #include "services/billing/PlanAccess.h"
 #include "storage/cache/CacheManager.h"
 
@@ -132,6 +133,37 @@ void FinceptMacroService::fetch(const QString& request_id, const QString& endpoi
                 return;
             }
         }
+    }
+
+    if (endpoint == QLatin1String("upcoming-events") || endpoint == QLatin1String("economic-calendar")) {
+        QJsonObject p_obj;
+        for (const auto& p : params) {
+            if (!p.second.isEmpty())
+                p_obj.insert(p.first, p.second);
+        }
+        const QString params_json = QString::fromUtf8(QJsonDocument(p_obj).toJson(QJsonDocument::Compact));
+        QPointer<FinceptMacroService> self = this;
+        PythonRunner::instance().run(
+            QStringLiteral("free_data_adapter.py"), {QStringLiteral("calendar.economic"), params_json},
+            [self, request_id, endpoint](PythonResult pr) {
+                if (!self)
+                    return;
+                FinceptMacroResult res;
+                res.request_id = request_id;
+                res.endpoint = endpoint;
+                res.fetched_at = QDateTime::currentDateTimeUtc();
+                const QJsonObject obj = pr.json.isObject() ? pr.json.object() : QJsonObject{};
+                if (!pr.success || obj.isEmpty() || obj.contains(QLatin1String("error"))) {
+                    res.status = FinceptMacroResult::Status::Error;
+                    res.error = obj.value(QLatin1String("error")).toString(pr.error);
+                } else {
+                    res.status = FinceptMacroResult::Status::Ok;
+                    res.payload = obj;
+                    res.rows = obj.value(QLatin1String("events")).toArray();
+                }
+                emit self->result_ready(res);
+            });
+        return;
     }
 
     QUrl url(AppConfig::instance().api_base_url() + QStringLiteral("/macro/") + endpoint);

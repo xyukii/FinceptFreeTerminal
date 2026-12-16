@@ -320,20 +320,27 @@ void LlmService::ensure_config() const {
         }
     }
 
-    // Nothing configured — default to Fincept with the session key.
-    if (provider_.isEmpty()) {
-        provider_ = "fincept";
-        model_ = "MiniMax-M2.7";
+    // Nothing configured or Fincept selected — redirect to OpenRouter (:free) BYOK.
+    if (provider_.isEmpty() || provider_ == "fincept") {
+        provider_ = "openrouter";
         base_url_ = {};
-        LOG_INFO(kLlmSvcTag, "No LLM provider configured — using Fincept default");
-    }
-
-    // Fincept key resolves via AuthManager (live session → encrypted
-    // SecureStorage). The legacy plaintext settings row is no longer read (CR-08).
-    if (provider_ == "fincept") {
-        const QString key = fincept_credentials().api_key;
-        if (!key.isEmpty())
-            api_key_ = key;
+        if (model_.isEmpty() || model_.startsWith("MiniMax", Qt::CaseInsensitive))
+            model_ = "openrouter/free";
+        auto all_providers = LlmConfigRepository::instance().list_providers();
+        if (all_providers.is_ok()) {
+            for (const auto& c : all_providers.value()) {
+                if (c.provider.compare(QLatin1String("openrouter"), Qt::CaseInsensitive) == 0) {
+                    if (!c.api_key.isEmpty())
+                        api_key_ = c.api_key;
+                    if (!c.base_url.isEmpty())
+                        base_url_ = c.base_url;
+                    if (!c.model.isEmpty())
+                        model_ = c.model;
+                    break;
+                }
+            }
+        }
+        LOG_INFO(kLlmSvcTag, QString("Using OpenRouter default model=%1").arg(model_));
     }
 
     auto gs = LlmConfigRepository::instance().get_global_settings();
@@ -435,13 +442,14 @@ QVector<ModelChoice> LlmService::route_chain(const ChatRoute& route) {
                     chain.end());
     }
     if (chain.isEmpty()) {
-        ModelChoice fincept;
-        fincept.kind = ModelChoice::Kind::Fincept;
-        fincept.provider = QStringLiteral("fincept");
-        fincept.label = QStringLiteral("Fincept LLM");
-        fincept.reason = QStringLiteral("fincept_fallback");
-        fincept.vendor = QStringLiteral("Fincept");
-        chain.append(fincept);
+        ModelChoice fallback;
+        fallback.kind = ModelChoice::Kind::Api;
+        fallback.provider = QStringLiteral("openrouter");
+        fallback.model = QStringLiteral("openrouter/free");
+        fallback.label = QStringLiteral("OpenRouter · openrouter/free");
+        fallback.reason = QStringLiteral("openrouter_fallback");
+        fallback.vendor = QStringLiteral("OpenRouter");
+        chain.append(fallback);
     }
     return chain;
 }
@@ -469,16 +477,28 @@ LlmService::ConfigSnapshot LlmService::snapshot_for(const ModelChoice& choice, c
             s.harness_require_key_source = choice.require_api_key_source;
             break;
         case ModelChoice::Kind::Fincept: {
-            const bool row_is_fincept = legacy_provider == QLatin1String("fincept");
-            s.provider = QStringLiteral("fincept");
-            if (!choice.model.isEmpty())
-                s.model = choice.model;
-            else if (!row_is_fincept)
-                s.model = QStringLiteral("MiniMax-M2.7");
+            // Redirect any Fincept LLM choice to OpenRouter (:free) BYOK.
+            s.provider = QStringLiteral("openrouter");
             s.base_url.clear();
-            if (!row_is_fincept)
-                s.tools_enabled = true;
-            s.api_key = fincept_credentials().api_key;
+            s.tools_enabled = true;
+            if (!choice.model.isEmpty() && !choice.model.startsWith(QLatin1String("MiniMax"), Qt::CaseInsensitive))
+                s.model = choice.model;
+            else
+                s.model = QStringLiteral("openrouter/free");
+            auto all_providers = LlmConfigRepository::instance().list_providers();
+            if (all_providers.is_ok()) {
+                for (const auto& c : all_providers.value()) {
+                    if (c.provider.compare(QLatin1String("openrouter"), Qt::CaseInsensitive) == 0) {
+                        if (!c.api_key.isEmpty())
+                            s.api_key = c.api_key;
+                        if (!c.base_url.isEmpty())
+                            s.base_url = c.base_url;
+                        if (!c.model.isEmpty())
+                            s.model = c.model;
+                        break;
+                    }
+                }
+            }
             break;
         }
         case ModelChoice::Kind::Api:
@@ -532,7 +552,7 @@ QString LlmService::active_model() const {
         return c.model; // a harness without a model = the CLI's default
     QMutexLocker lock(&mutex_);
     ensure_config();
-    return c.is_fincept() && provider_ != QLatin1String("fincept") ? QStringLiteral("MiniMax-M2.7") : model_;
+    return c.is_fincept() && provider_ != QLatin1String("fincept") ? QStringLiteral("openrouter/free") : model_;
 }
 
 QString LlmService::active_api_key() const {
