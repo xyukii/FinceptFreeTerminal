@@ -669,7 +669,8 @@ jobs:
           PLIST
           fi
 
-          # ── Stage resources INSIDE the bundle (not as siblings) ───────────
+          # ── Stage resources INSIDE the bundle (not as siblings or under MacOS/) ─
+          rm -rf "${APP_BUNDLE}/Contents/MacOS/scripts" "${APP_BUNDLE}/Contents/MacOS/resources"
           mkdir -p "${APP_BUNDLE}/Contents/Resources"
           cp -r resources "${APP_BUNDLE}/Contents/Resources/" 2>/dev/null || true
           bash ../.github/scripts/sync_scripts.sh scripts "${APP_BUNDLE}/Contents/Resources/scripts"
