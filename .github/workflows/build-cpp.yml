@@ -633,7 +633,7 @@ jobs:
           # requirements-*.txt where the app looks for them.
           mkdir -p dist/resources
           cp -r resources/. dist/resources/
-          bash .github/scripts/sync_scripts.sh scripts dist/scripts
+          bash ../.github/scripts/sync_scripts.sh scripts dist/scripts
 
           # ----------------------------------------------------------------
           # Final diagnostic — list everything that will be zipped
